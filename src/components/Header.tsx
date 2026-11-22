@@ -63,8 +63,11 @@ export const Header: React.FC<HeaderProps> = ({
               <Activity className="w-4 h-4 sm:w-5 sm:h-5 animate-pulse" />
             </div>
             <div>
-              <span className="text-base sm:text-lg font-bold tracking-tight text-white flex items-center gap-1 font-display">
+              <span className="text-base sm:text-lg font-bold tracking-tight text-white font-display whitespace-nowrap">
                 <span className="text-rose-500">HR</span> Trainer
+                <sub className="ml-1 text-[10px] font-mono font-normal text-slate-400">
+                  {(import.meta.env.VITE_APP_VERSION || '1.0.0').split('.').slice(0, 2).join('.')}
+                </sub>
               </span>
             </div>
           </div>

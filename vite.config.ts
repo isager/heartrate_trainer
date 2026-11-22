@@ -1,8 +1,14 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+
+const packageJson = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8')
+) as { version?: string };
+const appVersion = packageJson.version || '1.0.0';
 
 export default defineConfig(({ command }) => {
   const base = command === 'serve' ? '/' : (process.env.VITE_BASE_PATH || './');
@@ -11,6 +17,9 @@ export default defineConfig(({ command }) => {
 
   return {
     base,
+    define: {
+      'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),
