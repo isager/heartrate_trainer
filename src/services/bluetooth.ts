@@ -163,6 +163,7 @@ class BluetoothManager {
   // FE-C transport, keepalive & diagnostics
   private fecKeepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private fecWriteQueue: Promise<void> = Promise.resolve();
+  private fecWritesPending: number = 0;
   private fecSimulationInitialized: boolean = false;
   private lastFecTxAt: number = 0;
   private lastFecKeepaliveLogAt: number = 0;
@@ -608,45 +609,52 @@ class BluetoothManager {
   }
 
   private async sendTacxFecFrame(frame: Uint8Array, label: string, logTx: boolean = true): Promise<void> {
+    this.lastFecTxAt = Date.now();
+    this.fecWritesPending += 1;
     return this.enqueueFecWrite(async () => {
-      if (!this.tacxFecWriteChar) return;
-      const hex = dataViewToHex(frame);
-      if (logTx) {
-        trainerLogger.log('TX', 'TACX_FEC', label, hex);
-      }
-      const bufferSource = frame as unknown as BufferSource;
-
-      const props = this.tacxFecWriteChar.properties;
-      const preferWithoutResponse = props.writeWithoutResponse && !props.write;
-
-      if (preferWithoutResponse) {
-        await this.tacxFecWriteChar.writeValueWithoutResponse(bufferSource);
-        if (!this.hasLoggedWriteMode) {
-          this.hasLoggedWriteMode = true;
-          trainerLogger.log('INFO', 'TACX_FEC', 'BLE TX write mode: writeWithoutResponse');
-        }
-        this.lastFecTxAt = Date.now();
-        return;
-      }
-
       try {
-        await this.tacxFecWriteChar.writeValueWithResponse(bufferSource);
-        if (!this.hasLoggedWriteMode) {
-          this.hasLoggedWriteMode = true;
-          trainerLogger.log('INFO', 'TACX_FEC', 'BLE TX write mode: writeWithResponse');
-        }
+        if (!this.tacxFecWriteChar) return;
         this.lastFecTxAt = Date.now();
-      } catch (err) {
-        if (props.writeWithoutResponse) {
+        const hex = dataViewToHex(frame);
+        if (logTx) {
+          trainerLogger.log('TX', 'TACX_FEC', label, hex);
+        }
+        const bufferSource = frame as unknown as BufferSource;
+
+        const props = this.tacxFecWriteChar.properties;
+        const preferWithoutResponse = props.writeWithoutResponse && !props.write;
+
+        if (preferWithoutResponse) {
           await this.tacxFecWriteChar.writeValueWithoutResponse(bufferSource);
           if (!this.hasLoggedWriteMode) {
             this.hasLoggedWriteMode = true;
-            trainerLogger.log('INFO', 'TACX_FEC', `BLE TX fallback to writeWithoutResponse (${String(err)})`);
+            trainerLogger.log('INFO', 'TACX_FEC', 'BLE TX write mode: writeWithoutResponse');
           }
           this.lastFecTxAt = Date.now();
-        } else {
-          throw err;
+          return;
         }
+
+        try {
+          await this.tacxFecWriteChar.writeValueWithResponse(bufferSource);
+          if (!this.hasLoggedWriteMode) {
+            this.hasLoggedWriteMode = true;
+            trainerLogger.log('INFO', 'TACX_FEC', 'BLE TX write mode: writeWithResponse');
+          }
+          this.lastFecTxAt = Date.now();
+        } catch (err) {
+          if (props.writeWithoutResponse) {
+            await this.tacxFecWriteChar.writeValueWithoutResponse(bufferSource);
+            if (!this.hasLoggedWriteMode) {
+              this.hasLoggedWriteMode = true;
+              trainerLogger.log('INFO', 'TACX_FEC', `BLE TX fallback to writeWithoutResponse (${String(err)})`);
+            }
+            this.lastFecTxAt = Date.now();
+          } else {
+            throw err;
+          }
+        }
+      } finally {
+        this.fecWritesPending = Math.max(0, this.fecWritesPending - 1);
       }
     });
   }
@@ -699,7 +707,7 @@ class BluetoothManager {
     if (!this.tacxFecWriteChar) return;
     // Tacx Vortex FE-C watchdog expects periodic (~1 Hz) control updates so resistance doesn't drop or reset
     this.fecKeepaliveTimer = setInterval(() => {
-      if (!this.tacxFecWriteChar || !this.isTrainerConnected() || this.ftmsControlChar) {
+      if (!this.tacxFecWriteChar || !this.isTrainerConnected() || this.ftmsControlChar || this.fecWritesPending > 0) {
         return;
       }
       const now = Date.now();

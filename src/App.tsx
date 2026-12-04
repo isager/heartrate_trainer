@@ -154,6 +154,14 @@ export default function App() {
   currentTrainerRef.current = currentTrainer;
   const zonesRef = useRef(zones);
   zonesRef.current = zones;
+  const samplesRef = useRef<TelemetrySample[]>(samples);
+  samplesRef.current = samples;
+  const workoutElapsedTimeSecRef = useRef<number>(workoutElapsedTimeSec);
+  workoutElapsedTimeSecRef.current = workoutElapsedTimeSec;
+  const timeInZonesSecRef = useRef<Record<number, number>>(timeInZonesSec);
+  timeInZonesSecRef.current = timeInZonesSec;
+  const intervalRemainingSecRef = useRef<number>(intervalRemainingSec);
+  intervalRemainingSecRef.current = intervalRemainingSec;
 
   // Load saved sessions on mount
   useEffect(() => {
@@ -346,6 +354,11 @@ export default function App() {
     };
   }, [isSimulated, handleHeartRateReceived, handleTrainerReceived]);
 
+  // Keep refs to latest callbacks so the 1 Hz loop never closes over stale state
+  const handleUpdateSettingsRef = useRef(handleUpdateSettings);
+  handleUpdateSettingsRef.current = handleUpdateSettings;
+  const handleFinishWorkoutRef = useRef<() => void>(() => {});
+
   // Telemetry Recorder & Workout Interval Loop (1 Hz)
   useEffect(() => {
     const timer = setInterval(() => {
@@ -356,70 +369,74 @@ export default function App() {
       const currentCad = currentTrainerRef.current?.cadenceRpm || 0;
       const currentSpd = currentTrainerRef.current?.speedKmh || 0;
 
-      // 1. Record sample
-      setSamples(prev => {
-        const lastElapsed = prev.length > 0 ? prev[prev.length - 1].elapsedSec : 0;
-        const newElapsed = lastElapsed + 1;
-        const sample: TelemetrySample = {
-          timestamp: now,
-          elapsedSec: newElapsed,
-          hr: currentBpm,
-          targetHr: settingsRef.current.targetHr,
-          resistancePercent: currentRes,
-          powerWatts: currentWatts,
-          cadenceRpm: currentCad,
-          speedKmh: currentSpd,
-          intervalIndex: currentIntervalIndexRef.current,
-        };
-        // Keep full workout (up to 4h) when active, or last 5 mins when idle
-        const maxSamples = isWorkoutActiveRef.current ? 14400 : 300;
-        return [...prev, sample].slice(-maxSamples);
-      });
+      // 1. Record sample (keep ref updated synchronously in case workout finishes on this tick)
+      const prevSamples = samplesRef.current;
+      const lastElapsed = prevSamples.length > 0 ? prevSamples[prevSamples.length - 1].elapsedSec : 0;
+      const sample: TelemetrySample = {
+        timestamp: now,
+        elapsedSec: lastElapsed + 1,
+        hr: currentBpm,
+        targetHr: settingsRef.current.targetHr,
+        resistancePercent: currentRes,
+        powerWatts: currentWatts,
+        cadenceRpm: currentCad,
+        speedKmh: currentSpd,
+        intervalIndex: currentIntervalIndexRef.current,
+      };
+      // Keep full workout (up to 4h) when active, or last 5 mins when idle
+      const maxSamples = isWorkoutActiveRef.current ? 14400 : 300;
+      const nextSamples = [...prevSamples, sample].slice(-maxSamples);
+      samplesRef.current = nextSamples;
+      setSamples(nextSamples);
 
       // 2. If workout is actively running
       if (isWorkoutActiveRef.current && !isPausedRef.current) {
-        setWorkoutElapsedTimeSec(sec => sec + 1);
+        const nextWorkoutElapsed = workoutElapsedTimeSecRef.current + 1;
+        workoutElapsedTimeSecRef.current = nextWorkoutElapsed;
+        setWorkoutElapsedTimeSec(nextWorkoutElapsed);
 
         // Record time in zones
         if (currentBpm > 0 && zonesRef.current.length > 0) {
           const z = getZoneForHeartRate(currentBpm, zonesRef.current);
-          setTimeInZonesSec(tz => ({
-            ...tz,
-            [z.zone]: (tz[z.zone] || 0) + 1,
-          }));
+          const nextZones = {
+            ...timeInZonesSecRef.current,
+            [z.zone]: (timeInZonesSecRef.current[z.zone] || 0) + 1,
+          };
+          timeInZonesSecRef.current = nextZones;
+          setTimeInZonesSec(nextZones);
         }
 
-        // Interval countdown progression
+        // Interval countdown progression (computed outside React state updaters to avoid side-effects/stale closures)
         const preset = currentPresetRef.current;
         if (preset && preset.intervals.length > 0) {
-          setIntervalRemainingSec(rem => {
-            const nextRem = rem - 1;
+          const nextRem = intervalRemainingSecRef.current - 1;
 
-            // Countdown audio cues at 3, 2, 1
-            if (nextRem === 3 || nextRem === 2 || nextRem === 1) {
-              soundService.playCountdownBeep(false);
+          // Countdown audio cues at 3, 2, 1
+          if (nextRem === 3 || nextRem === 2 || nextRem === 1) {
+            soundService.playCountdownBeep(false);
+          }
+
+          if (nextRem <= 0) {
+            const nextIdx = currentIntervalIndexRef.current + 1;
+            if (nextIdx < preset.intervals.length) {
+              setCurrentIntervalIndex(nextIdx);
+              currentIntervalIndexRef.current = nextIdx;
+              const nextInt = preset.intervals[nextIdx];
+              intervalRemainingSecRef.current = nextInt.durationSec;
+              setIntervalRemainingSec(nextInt.durationSec);
+              soundService.playCountdownBeep(true); // high chime
+
+              // Auto update target HR for the new interval
+              handleUpdateSettingsRef.current({ targetHr: nextInt.targetHr });
+            } else {
+              intervalRemainingSecRef.current = 0;
+              setIntervalRemainingSec(0);
+              handleFinishWorkoutRef.current();
             }
-
-            if (nextRem <= 0) {
-              // Advance interval
-              const nextIdx = currentIntervalIndexRef.current + 1;
-              if (nextIdx < preset.intervals.length) {
-                setCurrentIntervalIndex(nextIdx);
-                currentIntervalIndexRef.current = nextIdx;
-                const nextInt = preset.intervals[nextIdx];
-                soundService.playCountdownBeep(true); // high chime
-
-                // Auto update target HR for the new interval!
-                handleUpdateSettings({ targetHr: nextInt.targetHr });
-                return nextInt.durationSec;
-              } else {
-                // Workout finished!
-                handleFinishWorkout();
-                return 0;
-              }
-            }
-            return nextRem;
-          });
+          } else {
+            intervalRemainingSecRef.current = nextRem;
+            setIntervalRemainingSec(nextRem);
+          }
         }
       }
     }, 1000);
@@ -546,18 +563,23 @@ export default function App() {
   // Workout Controls
   const handleStartWorkout = (preset?: WorkoutPreset) => {
     const targetPreset = preset || currentPreset || presets[0];
+    const initialZones = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
     setCurrentPreset(targetPreset);
     currentPresetRef.current = targetPreset;
     setCurrentIntervalIndex(0);
     currentIntervalIndexRef.current = 0;
     setIntervalRemainingSec(targetPreset.intervals[0].durationSec);
+    intervalRemainingSecRef.current = targetPreset.intervals[0].durationSec;
     setIsWorkoutActive(true);
     isWorkoutActiveRef.current = true;
     setIsPaused(false);
     isPausedRef.current = false;
     setWorkoutElapsedTimeSec(0);
-    setTimeInZonesSec({ 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 });
+    workoutElapsedTimeSecRef.current = 0;
+    setTimeInZonesSec(initialZones);
+    timeInZonesSecRef.current = initialZones;
     setSamples([]);
+    samplesRef.current = [];
 
     // If neither real trainer is connected nor simulator is active, turn on simulator
     if (!bluetoothService.isTrainerConnected() && !isSimulated) {
@@ -587,11 +609,16 @@ export default function App() {
     setIsPaused(false);
     isPausedRef.current = false;
 
-    // Compute workout summary stats
-    const validHrSamples = samples.filter(s => s.hr > 40);
-    const activePowerSamples = samples.filter(s => s.powerWatts > 0);
-    const activeCadenceSamples = samples.filter(s => s.cadenceRpm > 0);
-    const speedSamples = samples.filter(s => s.speedKmh > 0);
+    // Read from live refs so both manual Finish and automatic interval completion capture full telemetry
+    const recordedSamples = [...samplesRef.current];
+    const elapsedSec = workoutElapsedTimeSecRef.current;
+    const zonesBreakdown = { ...timeInZonesSecRef.current };
+    const activePreset = currentPresetRef.current;
+
+    const validHrSamples = recordedSamples.filter(s => s.hr > 40);
+    const activePowerSamples = recordedSamples.filter(s => s.powerWatts > 0);
+    const activeCadenceSamples = recordedSamples.filter(s => s.cadenceRpm > 0);
+    const speedSamples = recordedSamples.filter(s => s.speedKmh > 0);
 
     const avgHr = validHrSamples.length > 0
       ? Math.round(validHrSamples.reduce((a, b) => a + b.hr, 0) / validHrSamples.length)
@@ -600,24 +627,24 @@ export default function App() {
     const avgPower = activePowerSamples.length > 0
       ? Math.round(activePowerSamples.reduce((a, b) => a + b.powerWatts, 0) / activePowerSamples.length)
       : 0;
-    const maxPower = samples.length > 0 ? Math.max(...samples.map(s => s.powerWatts)) : 0;
+    const maxPower = recordedSamples.length > 0 ? Math.max(...recordedSamples.map(s => s.powerWatts)) : 0;
     const avgCadence = activeCadenceSamples.length > 0
       ? Math.round(activeCadenceSamples.reduce((a, b) => a + b.cadenceRpm, 0) / activeCadenceSamples.length)
       : 0;
 
     // Estimate distance accurately from speed samples (sum of km/h / 3600 per 1s tick)
-    const distanceKm = samples.length > 0
-      ? Math.round((samples.reduce((a, b) => a + b.speedKmh, 0) / 3600) * 100) / 100
-      : Math.round(((speedSamples.length > 0 ? speedSamples.reduce((a, b) => a + b.speedKmh, 0) / speedSamples.length : 0) * (workoutElapsedTimeSec / 3600)) * 100) / 100;
+    const distanceKm = recordedSamples.length > 0
+      ? Math.round((recordedSamples.reduce((a, b) => a + b.speedKmh, 0) / 3600) * 100) / 100
+      : Math.round(((speedSamples.length > 0 ? speedSamples.reduce((a, b) => a + b.speedKmh, 0) / speedSamples.length : 0) * (elapsedSec / 3600)) * 100) / 100;
     // Estimate calories (Watts * seconds * 4 / 1000 accounts for ~24% human mechanical efficiency)
-    const estimatedCalories = Math.round((avgPower * workoutElapsedTimeSec * 4) / 1000);
+    const estimatedCalories = Math.round((avgPower * elapsedSec * 4) / 1000);
 
     const summary: WorkoutSessionSummary = {
       id: `ride_${Date.now()}`,
-      workoutName: currentPreset?.title || 'Target Heart Rate Hold',
+      workoutName: activePreset?.title || 'Target Heart Rate Hold',
       date: new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
-      startTime: Date.now() - (workoutElapsedTimeSec * 1000),
-      durationSec: workoutElapsedTimeSec || 60,
+      startTime: Date.now() - (elapsedSec * 1000),
+      durationSec: elapsedSec || recordedSamples.length || 60,
       avgHr,
       maxHr,
       avgPower,
@@ -625,8 +652,8 @@ export default function App() {
       avgCadence,
       distanceKm,
       estimatedCalories,
-      timeInZonesSec,
-      samples: [...samples],
+      timeInZonesSec: zonesBreakdown,
+      samples: recordedSamples,
     };
 
     saveWorkoutSession(summary);
@@ -634,6 +661,7 @@ export default function App() {
     setActiveSessionSummary(summary);
     setSummaryModalOpen(true);
   };
+  handleFinishWorkoutRef.current = handleFinishWorkout;
 
   // Fullscreen toggle
   const handleToggleFullscreen = () => {
