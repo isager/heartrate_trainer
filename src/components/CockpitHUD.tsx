@@ -352,9 +352,21 @@ export const CockpitHUD: React.FC<CockpitHUDProps> = ({
                   {commandedTargetWatts}
                 </span>
                 <span className="text-slate-400 font-mono text-xs sm:text-lg font-medium">W</span>
-                <span className="ml-auto text-[11px] sm:text-xs font-mono text-slate-400">
-                  Lvl {resistance}%
-                </span>
+                <div className="ml-auto text-right">
+                  <span className="text-[11px] sm:text-xs font-mono text-slate-400 block">
+                    Lvl {resistance}%
+                  </span>
+                  {trainer?.trainerFlagsHex === '0x33' &&
+                    commandedTargetWatts <= 95 &&
+                    power > commandedTargetWatts + 6 && (
+                      <span
+                        className="text-[10px] font-mono text-amber-400 block"
+                        title="Trainer at minimum physical roller drag at current wheel speed; shift to an easier gear to reduce power further."
+                      >
+                        Roller min
+                      </span>
+                    )}
+                </div>
               </>
             ) : (
               <>

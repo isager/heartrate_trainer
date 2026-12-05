@@ -11,8 +11,25 @@ const SETTINGS_KEY = 'vortexhr_user_settings';
 export function saveWorkoutSession(session: WorkoutSessionSummary): void {
   try {
     const existing = getSavedWorkoutSessions();
-    const updated = [session, ...existing.filter(s => s.id !== session.id)].slice(0, 50);
-    localStorage.setItem(SESSIONS_KEY, JSON.stringify(updated));
+    const updated = [session, ...existing.filter(s => s.id !== session.id)].slice(0, 30);
+    try {
+      localStorage.setItem(SESSIONS_KEY, JSON.stringify(updated));
+    } catch {
+      // QuotaExceededError: keep full telemetry for the newest sessions and strip dense samples from older history
+      for (let keepFull = 5; keepFull >= 1; keepFull--) {
+        try {
+          const compacted = updated.map((s, idx) =>
+            idx < keepFull ? s : { ...s, samples: [] }
+          );
+          localStorage.setItem(SESSIONS_KEY, JSON.stringify(compacted));
+          return;
+        } catch {
+          // try keeping fewer full sample arrays
+        }
+      }
+      // Last resort: save just the latest workout with full samples
+      localStorage.setItem(SESSIONS_KEY, JSON.stringify([session]));
+    }
   } catch (err) {
     console.error('Failed to save workout session:', err);
   }

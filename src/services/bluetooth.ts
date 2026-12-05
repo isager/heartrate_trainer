@@ -830,6 +830,8 @@ class BluetoothManager {
       return;
     }
 
+    this.lastFecPacketAt = now;
+
     for (const page of pages) {
       const pageNum = page[0];
 
@@ -1055,7 +1057,7 @@ class BluetoothManager {
     if ((flags & 0x0004) !== 0) offset += 2; // Accumulated Torque
 
     const now = Date.now();
-    const hasFreshFec = now - this.lastFecPacketAt < 2500;
+    const hasFreshFec = now - this.lastFecPacketAt < 4000;
 
     // Bit 4: Wheel Revolution Data (uint32 cum revs + uint16 last wheel event time in 1/2048s)
     if ((flags & 0x0010) !== 0 && offset + 6 <= value.byteLength) {
@@ -1066,14 +1068,17 @@ class BluetoothManager {
       if (this.lastCpsWheel) {
         const dRevs = (revs - this.lastCpsWheel.revs + 0x100000000) % 0x100000000;
         const dTime = (time2048 - this.lastCpsWheel.time2048 + 65536) % 65536;
-        if (dRevs > 0 && dTime > 0 && !hasFreshFec) {
-          const dtSec = dTime / 2048;
-          const speedKmh = ((dRevs * this.wheelCircumferenceM) / dtSec) * 3.6;
-          if (speedKmh >= 0 && speedKmh < 110) {
-            this.lastReportedSpeed = Math.round(speedKmh * 100) / 100;
+        const wallDeltaMs = now - this.lastCpsWheel.updatedAt;
+        if (dRevs > 0 && dTime > 0) {
+          if (!hasFreshFec && wallDeltaMs <= 5000) {
+            const dtSec = dTime / 2048;
+            const speedKmh = ((dRevs * this.wheelCircumferenceM) / dtSec) * 3.6;
+            if (speedKmh >= 0 && speedKmh < 110) {
+              this.lastReportedSpeed = Math.round(speedKmh * 100) / 100;
+            }
           }
           this.lastCpsWheel = { revs, time2048, updatedAt: now };
-        } else if (now - this.lastCpsWheel.updatedAt > 2500 && !hasFreshFec) {
+        } else if (wallDeltaMs > 2500 && !hasFreshFec) {
           this.lastReportedSpeed = 0;
         }
       } else {
@@ -1090,13 +1095,16 @@ class BluetoothManager {
       if (this.lastCpsCrank) {
         const dRevs = (revs - this.lastCpsCrank.revs + 65536) % 65536;
         const dTime = (time1024 - this.lastCpsCrank.time1024 + 65536) % 65536;
-        if (dRevs > 0 && dTime > 0 && !hasFreshFec) {
-          const rpm = (dRevs / (dTime / 1024)) * 60;
-          if (rpm >= 0 && rpm < 220) {
-            this.lastReportedCadence = Math.round(rpm);
+        const wallDeltaMs = now - this.lastCpsCrank.updatedAt;
+        if (dRevs > 0 && dTime > 0) {
+          if (!hasFreshFec && wallDeltaMs <= 5000) {
+            const rpm = (dRevs / (dTime / 1024)) * 60;
+            if (rpm >= 0 && rpm < 220) {
+              this.lastReportedCadence = Math.round(rpm);
+            }
           }
           this.lastCpsCrank = { revs, time1024, updatedAt: now };
-        } else if (now - this.lastCpsCrank.updatedAt > 2500 && !hasFreshFec) {
+        } else if (wallDeltaMs > 2500 && !hasFreshFec) {
           this.lastReportedCadence = 0;
         }
       } else {
@@ -1135,7 +1143,7 @@ class BluetoothManager {
     let offset = 1;
 
     const now = Date.now();
-    const hasFreshFec = now - this.lastFecPacketAt < 2500;
+    const hasFreshFec = now - this.lastFecPacketAt < 4000;
     let updated = false;
 
     // Bit 0: Wheel Revolution Data (uint32 + uint16 in 1/1024s)
@@ -1147,14 +1155,17 @@ class BluetoothManager {
       if (this.lastCscWheel) {
         const dRevs = (revs - this.lastCscWheel.revs + 0x100000000) % 0x100000000;
         const dTime = (time1024 - this.lastCscWheel.time1024 + 65536) % 65536;
-        if (dRevs > 0 && dTime > 0 && !hasFreshFec) {
-          const speedKmh = ((dRevs * this.wheelCircumferenceM) / (dTime / 1024)) * 3.6;
-          if (speedKmh >= 0 && speedKmh < 110) {
-            this.lastReportedSpeed = Math.round(speedKmh * 100) / 100;
-            updated = true;
+        const wallDeltaMs = now - this.lastCscWheel.updatedAt;
+        if (dRevs > 0 && dTime > 0) {
+          if (!hasFreshFec && wallDeltaMs <= 5000) {
+            const speedKmh = ((dRevs * this.wheelCircumferenceM) / (dTime / 1024)) * 3.6;
+            if (speedKmh >= 0 && speedKmh < 110) {
+              this.lastReportedSpeed = Math.round(speedKmh * 100) / 100;
+              updated = true;
+            }
           }
           this.lastCscWheel = { revs, time1024, updatedAt: now };
-        } else if (now - this.lastCscWheel.updatedAt > 2500 && !hasFreshFec) {
+        } else if (wallDeltaMs > 2500 && !hasFreshFec) {
           this.lastReportedSpeed = 0;
           updated = true;
         }
@@ -1172,14 +1183,17 @@ class BluetoothManager {
       if (this.lastCscCrank) {
         const dRevs = (revs - this.lastCscCrank.revs + 65536) % 65536;
         const dTime = (time1024 - this.lastCscCrank.time1024 + 65536) % 65536;
-        if (dRevs > 0 && dTime > 0 && !hasFreshFec) {
-          const rpm = (dRevs / (dTime / 1024)) * 60;
-          if (rpm >= 0 && rpm < 220) {
-            this.lastReportedCadence = Math.round(rpm);
-            updated = true;
+        const wallDeltaMs = now - this.lastCscCrank.updatedAt;
+        if (dRevs > 0 && dTime > 0) {
+          if (!hasFreshFec && wallDeltaMs <= 5000) {
+            const rpm = (dRevs / (dTime / 1024)) * 60;
+            if (rpm >= 0 && rpm < 220) {
+              this.lastReportedCadence = Math.round(rpm);
+              updated = true;
+            }
           }
           this.lastCscCrank = { revs, time1024, updatedAt: now };
-        } else if (now - this.lastCscCrank.updatedAt > 2500 && !hasFreshFec) {
+        } else if (wallDeltaMs > 2500 && !hasFreshFec) {
           this.lastReportedCadence = 0;
           updated = true;
         }

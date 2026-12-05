@@ -162,6 +162,7 @@ export default function App() {
   timeInZonesSecRef.current = timeInZonesSec;
   const intervalRemainingSecRef = useRef<number>(intervalRemainingSec);
   intervalRemainingSecRef.current = intervalRemainingSec;
+  const activeWorkoutSamplesRef = useRef<TelemetrySample[]>([]);
 
   // Load saved sessions on mount
   useEffect(() => {
@@ -245,8 +246,15 @@ export default function App() {
   const handleHeartRateReceived = useCallback((data: HeartRateData) => {
     setCurrentHr(data);
 
-    // Run closed loop controller
-    const decision = hrController.evaluate(data.bpm, settingsRef.current);
+    // Run closed loop controller (avoid increasing resistance while trainer crank/wheel is stationary)
+    const trainerSnapshot = currentTrainerRef.current;
+    const isPedaling =
+      isSimulated ||
+      !trainerSnapshot ||
+      trainerSnapshot.powerWatts > 0 ||
+      trainerSnapshot.cadenceRpm > 0 ||
+      trainerSnapshot.speedKmh >= 3;
+    const decision = hrController.evaluate(data.bpm, settingsRef.current, false, isPedaling);
     if (decision) {
       setLastDecision(decision);
 
@@ -383,10 +391,12 @@ export default function App() {
         speedKmh: currentSpd,
         intervalIndex: currentIntervalIndexRef.current,
       };
-      // Keep full workout (up to 4h) when active, or last 5 mins when idle
       const maxSamples = isWorkoutActiveRef.current ? 14400 : 300;
       const nextSamples = [...prevSamples, sample].slice(-maxSamples);
       samplesRef.current = nextSamples;
+      if (isWorkoutActiveRef.current) {
+        activeWorkoutSamplesRef.current = nextSamples;
+      }
       setSamples(nextSamples);
 
       // 2. If workout is actively running
@@ -580,6 +590,20 @@ export default function App() {
     timeInZonesSecRef.current = initialZones;
     setSamples([]);
     samplesRef.current = [];
+    activeWorkoutSamplesRef.current = [];
+
+    // Reset controller lag history and start warmup from a gentle baseline
+    const startRes = Math.max(
+      controllerSettings.minResistance,
+      Math.min(25, controllerSettings.maxResistance)
+    );
+    hrController.reset(true);
+    hrController.setResistance(startRes);
+    if (isSimulated) {
+      simulator.setResistancePercent(startRes);
+    } else if (bluetoothService.isTrainerConnected()) {
+      void bluetoothService.setResistancePercent(startRes);
+    }
 
     // If neither real trainer is connected nor simulator is active, turn on simulator
     if (!bluetoothService.isTrainerConnected() && !isSimulated) {
@@ -604,13 +628,20 @@ export default function App() {
   };
 
   const handleFinishWorkout = () => {
+    if (!isWorkoutActiveRef.current && activeWorkoutSamplesRef.current.length === 0) {
+      return;
+    }
     setIsWorkoutActive(false);
     isWorkoutActiveRef.current = false;
     setIsPaused(false);
     isPausedRef.current = false;
 
-    // Read from live refs so both manual Finish and automatic interval completion capture full telemetry
-    const recordedSamples = [...samplesRef.current];
+    // Read from dedicated activeWorkoutSamplesRef (with samplesRef fallback) so completion always has full ride samples
+    const recordedSamples =
+      activeWorkoutSamplesRef.current.length >= samplesRef.current.length
+        ? [...activeWorkoutSamplesRef.current]
+        : [...samplesRef.current];
+    activeWorkoutSamplesRef.current = [];
     const elapsedSec = workoutElapsedTimeSecRef.current;
     const zonesBreakdown = { ...timeInZonesSecRef.current };
     const activePreset = currentPresetRef.current;
