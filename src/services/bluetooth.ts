@@ -129,9 +129,11 @@ export function formatBluetoothError(err: unknown): string {
 
 class BluetoothManager {
   private hrDevice: BluetoothDevice | null = null;
+  private secondaryHrDevice: BluetoothDevice | null = null;
   private trainerDevice: BluetoothDevice | null = null;
 
   private hrChar: BluetoothRemoteGATTCharacteristic | null = null;
+  private secondaryHrChar: BluetoothRemoteGATTCharacteristic | null = null;
   private ftmsControlChar: BluetoothRemoteGATTCharacteristic | null = null;
   private indoorBikeChar: BluetoothRemoteGATTCharacteristic | null = null;
   private ftmsStatusChar: BluetoothRemoteGATTCharacteristic | null = null;
@@ -141,8 +143,10 @@ class BluetoothManager {
   private cscChar: BluetoothRemoteGATTCharacteristic | null = null;
 
   private onHeartRateCallback: ((data: HeartRateData) => void) | null = null;
+  private onSecondaryHeartRateCallback: ((data: HeartRateData) => void) | null = null;
   private onTrainerDataCallback: ((data: Partial<TrainerData>) => void) | null = null;
   private onHrDisconnectCallback: (() => void) | null = null;
+  private onSecondaryHrDisconnectCallback: (() => void) | null = null;
   private onTrainerDisconnectCallback: (() => void) | null = null;
   private onSpindownCallback: ((evt: FtmsSpindownEvent) => void) | null = null;
 
@@ -176,13 +180,31 @@ class BluetoothManager {
   private hasLoggedExternalFcHint: boolean = false;
   private undeterminedPedalTicks: number = 0;
 
-  // Bound BLE characteristic listeners to prevent duplicate subscriptions across reconnects
+  // Bound BLE characteristic listeners (routed dynamically by characteristic reference so primary/comparison can swap seamlessly)
   private readonly handleHrValueChanged = (e: Event) => {
-    const target = e.target as unknown as { value: DataView };
+    const target = e.target as unknown as (BluetoothRemoteGATTCharacteristic & { value?: DataView });
     if (!target?.value) return;
     const parsed = this.parseHeartRateMeasurement(target.value);
-    if (this.onHeartRateCallback) {
-      this.onHeartRateCallback(parsed);
+    if (target === this.hrChar) {
+      this.onHeartRateCallback?.(parsed);
+    } else if (target === this.secondaryHrChar) {
+      this.onSecondaryHeartRateCallback?.(parsed);
+    }
+  };
+  private readonly handleHrGattDisconnected = (e: Event) => {
+    const device = e.target as unknown as BluetoothDevice;
+    if (device === this.hrDevice) {
+      this.hrChar?.removeEventListener('characteristicvaluechanged', this.handleHrValueChanged);
+      this.hrChar = null;
+      this.hrDevice = null;
+      trainerLogger.log('INFO', 'HRM', `Primary heart rate monitor disconnected (${device.name || 'HRM'})`);
+      this.onHrDisconnectCallback?.();
+    } else if (device === this.secondaryHrDevice) {
+      this.secondaryHrChar?.removeEventListener('characteristicvaluechanged', this.handleHrValueChanged);
+      this.secondaryHrChar = null;
+      this.secondaryHrDevice = null;
+      trainerLogger.log('INFO', 'HRM', `Comparison heart rate monitor disconnected (${device.name || 'HRM 2'})`);
+      this.onSecondaryHrDisconnectCallback?.();
     }
   };
   private readonly handleFtmsControlChanged = (e: Event) => {
@@ -311,12 +333,18 @@ class BluetoothManager {
       optionalServices: ['heart_rate', 'battery_service'],
     });
 
+    if (this.secondaryHrDevice && device.id === this.secondaryHrDevice.id && this.secondaryHrDevice.gatt?.connected) {
+      throw new Error('This sensor is already paired as your Comparison HR sensor. Disconnect it or use Swap Primary instead.');
+    }
+
+    if (this.hrDevice && this.hrDevice !== device && this.hrDevice.gatt?.connected) {
+      this.hrDevice.removeEventListener('gattserverdisconnected', this.handleHrGattDisconnected);
+      this.hrDevice.gatt.disconnect();
+    }
+
     this.hrDevice = device;
-    device.addEventListener('gattserverdisconnected', () => {
-      this.hrChar = null;
-      trainerLogger.log('INFO', 'HRM', `Heart rate monitor disconnected (${device.name || 'HRM'})`);
-      if (this.onHrDisconnectCallback) this.onHrDisconnectCallback();
-    });
+    device.removeEventListener('gattserverdisconnected', this.handleHrGattDisconnected);
+    device.addEventListener('gattserverdisconnected', this.handleHrGattDisconnected);
 
     if (!device.gatt) throw new Error('Device GATT is null');
     const server = await device.gatt.connect();
@@ -329,9 +357,74 @@ class BluetoothManager {
     hrChar.removeEventListener('characteristicvaluechanged', this.handleHrValueChanged);
     hrChar.addEventListener('characteristicvaluechanged', this.handleHrValueChanged);
     await hrChar.startNotifications();
-    trainerLogger.log('INFO', 'HRM', `Connected to Heart Rate Monitor: ${device.name || 'HRM'}`);
+    trainerLogger.log('INFO', 'HRM', `Connected to Primary Heart Rate Monitor: ${device.name || 'HRM'}`);
 
     return device.name || 'Bluetooth Heart Rate Monitor';
+  }
+
+  /**
+   * Connect a second Bluetooth Heart Rate Monitor purely for live side-by-side comparison (does not drive resistance).
+   */
+  public async connectSecondaryHeartRate(
+    onData: (data: HeartRateData) => void,
+    onDisconnect: () => void
+  ): Promise<string> {
+    const support = getWebBluetoothSupport();
+    if (!support.supported) {
+      throw new Error(support.reason || 'Web Bluetooth unsupported');
+    }
+
+    this.onSecondaryHeartRateCallback = onData;
+    this.onSecondaryHrDisconnectCallback = onDisconnect;
+
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: ['heart_rate'] }],
+      optionalServices: ['heart_rate', 'battery_service'],
+    });
+
+    if (this.hrDevice && device.id === this.hrDevice.id && this.hrDevice.gatt?.connected) {
+      throw new Error('This sensor is already paired as your Primary HR sensor. Choose a different monitor to compare.');
+    }
+
+    if (this.secondaryHrDevice && this.secondaryHrDevice !== device && this.secondaryHrDevice.gatt?.connected) {
+      this.secondaryHrDevice.removeEventListener('gattserverdisconnected', this.handleHrGattDisconnected);
+      this.secondaryHrDevice.gatt.disconnect();
+    }
+
+    this.secondaryHrDevice = device;
+    device.removeEventListener('gattserverdisconnected', this.handleHrGattDisconnected);
+    device.addEventListener('gattserverdisconnected', this.handleHrGattDisconnected);
+
+    if (!device.gatt) throw new Error('Device GATT is null');
+    const server = await device.gatt.connect();
+
+    this.secondaryHrChar?.removeEventListener('characteristicvaluechanged', this.handleHrValueChanged);
+    const hrService = await server.getPrimaryService('heart_rate');
+    const hrChar = await hrService.getCharacteristic('heart_rate_measurement');
+    this.secondaryHrChar = hrChar;
+
+    hrChar.removeEventListener('characteristicvaluechanged', this.handleHrValueChanged);
+    hrChar.addEventListener('characteristicvaluechanged', this.handleHrValueChanged);
+    await hrChar.startNotifications();
+    trainerLogger.log('INFO', 'HRM', `Connected to Comparison Heart Rate Monitor: ${device.name || 'HRM 2'}`);
+
+    return device.name || 'Comparison Heart Rate Monitor';
+  }
+
+  public swapHeartRateDevices(): boolean {
+    if (!this.hrChar && !this.secondaryHrChar) return false;
+    const prevPrimaryDevice = this.hrDevice;
+    const prevPrimaryChar = this.hrChar;
+    this.hrDevice = this.secondaryHrDevice;
+    this.hrChar = this.secondaryHrChar;
+    this.secondaryHrDevice = prevPrimaryDevice;
+    this.secondaryHrChar = prevPrimaryChar;
+    trainerLogger.log(
+      'INFO',
+      'HRM',
+      `Swapped HR roles: Primary=${this.hrDevice?.name || 'None'}, Comparison=${this.secondaryHrDevice?.name || 'None'}`
+    );
+    return true;
   }
 
   /**
@@ -1519,12 +1612,27 @@ class BluetoothManager {
   }
 
   public disconnectHeartRate(): void {
-    if (this.hrDevice && this.hrDevice.gatt?.connected) {
-      this.hrDevice.gatt.disconnect();
-    }
+    const dev = this.hrDevice;
+    this.hrChar?.removeEventListener('characteristicvaluechanged', this.handleHrValueChanged);
     this.hrDevice = null;
     this.hrChar = null;
+    if (dev) {
+      dev.removeEventListener('gattserverdisconnected', this.handleHrGattDisconnected);
+      if (dev.gatt?.connected) dev.gatt.disconnect();
+    }
     if (this.onHrDisconnectCallback) this.onHrDisconnectCallback();
+  }
+
+  public disconnectSecondaryHeartRate(): void {
+    const dev = this.secondaryHrDevice;
+    this.secondaryHrChar?.removeEventListener('characteristicvaluechanged', this.handleHrValueChanged);
+    this.secondaryHrDevice = null;
+    this.secondaryHrChar = null;
+    if (dev) {
+      dev.removeEventListener('gattserverdisconnected', this.handleHrGattDisconnected);
+      if (dev.gatt?.connected) dev.gatt.disconnect();
+    }
+    if (this.onSecondaryHrDisconnectCallback) this.onSecondaryHrDisconnectCallback();
   }
 
   public disconnectTrainer(): void {
@@ -1539,11 +1647,16 @@ class BluetoothManager {
 
   public disconnectAll(): void {
     this.disconnectHeartRate();
+    this.disconnectSecondaryHeartRate();
     this.disconnectTrainer();
   }
 
   public isHeartRateConnected(): boolean {
     return Boolean(this.hrDevice?.gatt?.connected);
+  }
+
+  public isSecondaryHeartRateConnected(): boolean {
+    return Boolean(this.secondaryHrDevice?.gatt?.connected);
   }
 
   public isTrainerConnected(): boolean {

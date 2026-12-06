@@ -76,6 +76,13 @@ export default function App() {
     error: null,
     isSimulated: true,
   });
+  const [secondaryHrDevice, setSecondaryHrDevice] = useState<DeviceConnection>({
+    status: 'disconnected',
+    name: null,
+    batteryLevel: null,
+    error: null,
+    isSimulated: false,
+  });
   const [trainerDevice, setTrainerDevice] = useState<DeviceConnection>({
     status: 'connected',
     name: 'Virtual Tacx Vortex T2180',
@@ -90,6 +97,7 @@ export default function App() {
     timestamp: Date.now(),
     contactDetected: true,
   });
+  const [currentSecondaryHr, setCurrentSecondaryHr] = useState<HeartRateData | null>(null);
   const [currentTrainer, setCurrentTrainer] = useState<TrainerData | null>({
     resistancePercent: 20,
     targetPowerWatts: resistancePercentToTargetWatts(20, INITIAL_SETTINGS.ftpWatts),
@@ -150,6 +158,10 @@ export default function App() {
 
   const currentHrRef = useRef(currentHr);
   currentHrRef.current = currentHr;
+  const currentSecondaryHrRef = useRef(currentSecondaryHr);
+  currentSecondaryHrRef.current = currentSecondaryHr;
+  const secondaryHrDeviceRef = useRef(secondaryHrDevice);
+  secondaryHrDeviceRef.current = secondaryHrDevice;
   const currentTrainerRef = useRef(currentTrainer);
   currentTrainerRef.current = currentTrainer;
   const zonesRef = useRef(zones);
@@ -289,6 +301,11 @@ export default function App() {
     }
   }, [isSimulated]);
 
+  // Comparison Heart Rate telemetry ingestion (observe & log only — does NOT drive trainer resistance)
+  const handleSecondaryHeartRateReceived = useCallback((data: HeartRateData) => {
+    setCurrentSecondaryHr(data);
+  }, []);
+
   // Trainer telemetry ingestion
   const handleTrainerReceived = useCallback((data: Partial<TrainerData>) => {
     setCurrentTrainer(prev => {
@@ -372,6 +389,11 @@ export default function App() {
     const timer = setInterval(() => {
       const now = Date.now();
       const currentBpm = currentHrRef.current?.bpm || 0;
+      const secHrSnap = currentSecondaryHrRef.current;
+      const currentSecondaryBpm =
+        secHrSnap && secHrSnap.bpm > 0 && now - secHrSnap.timestamp <= 5000
+          ? secHrSnap.bpm
+          : undefined;
       const currentRes = currentTrainerRef.current?.resistancePercent ?? hrController.getResistance();
       const currentWatts = currentTrainerRef.current?.powerWatts || 0;
       const currentCad = currentTrainerRef.current?.cadenceRpm || 0;
@@ -384,6 +406,7 @@ export default function App() {
         timestamp: now,
         elapsedSec: lastElapsed + 1,
         hr: currentBpm,
+        ...(currentSecondaryBpm !== undefined ? { secondaryHr: currentSecondaryBpm } : {}),
         targetHr: settingsRef.current.targetHr,
         resistancePercent: currentRes,
         powerWatts: currentWatts,
@@ -474,6 +497,25 @@ export default function App() {
     }
   };
 
+  // Connect Optional Comparison Heart Rate Monitor (observe-only alongside Primary)
+  const handleConnectSecondaryHr = async () => {
+    setCurrentSecondaryHr(null);
+    setSecondaryHrDevice(prev => ({ ...prev, status: 'connecting', error: null, isSimulated: false }));
+    try {
+      const name = await bluetoothService.connectSecondaryHeartRate(
+        handleSecondaryHeartRateReceived,
+        () => {
+          setSecondaryHrDevice({ status: 'disconnected', name: null, batteryLevel: null, error: null, isSimulated: false });
+          setCurrentSecondaryHr(null);
+        }
+      );
+      setSecondaryHrDevice({ status: 'connected', name, batteryLevel: null, error: null, isSimulated: false });
+    } catch (err: unknown) {
+      const msg = formatBluetoothError(err);
+      setSecondaryHrDevice({ status: 'error', name: null, batteryLevel: null, error: msg, isSimulated: false });
+    }
+  };
+
   // Connect Real Tacx Smart Trainer
   const handleConnectTrainer = async () => {
     setIsSimulated(false);
@@ -521,6 +563,24 @@ export default function App() {
     bluetoothService.disconnectHeartRate();
     setHrDevice({ status: 'disconnected', name: null, batteryLevel: null, error: null, isSimulated: false });
     setCurrentHr(null);
+  };
+
+  const handleDisconnectSecondaryHr = () => {
+    bluetoothService.disconnectSecondaryHeartRate();
+    setSecondaryHrDevice({ status: 'disconnected', name: null, batteryLevel: null, error: null, isSimulated: false });
+    setCurrentSecondaryHr(null);
+  };
+
+  const handleSwapHeartRateSensors = () => {
+    if (isSimulated || !bluetoothService.swapHeartRateDevices()) return;
+    const prevPrimaryDev = hrDevice;
+    const prevSecondaryDev = secondaryHrDevice;
+    const prevPrimaryVal = currentHr;
+    const prevSecondaryVal = currentSecondaryHr;
+    setHrDevice(prevSecondaryDev);
+    setSecondaryHrDevice(prevPrimaryDev);
+    setCurrentHr(prevSecondaryVal);
+    setCurrentSecondaryHr(prevPrimaryVal);
   };
 
   const handleDisconnectTrainer = () => {
@@ -670,6 +730,7 @@ export default function App() {
     // Estimate calories (Watts * seconds * 4 / 1000 accounts for ~24% human mechanical efficiency)
     const estimatedCalories = Math.round((avgPower * elapsedSec * 4) / 1000);
 
+    const hasSecondaryHr = recordedSamples.some(s => typeof s.secondaryHr === 'number' && s.secondaryHr > 0);
     const summary: WorkoutSessionSummary = {
       id: `ride_${Date.now()}`,
       workoutName: activePreset?.title || 'Target Heart Rate Hold',
@@ -678,6 +739,7 @@ export default function App() {
       durationSec: elapsedSec || recordedSamples.length || 60,
       avgHr,
       maxHr,
+      ...(hasSecondaryHr && secondaryHrDeviceRef.current.name ? { secondaryHrName: secondaryHrDeviceRef.current.name } : {}),
       avgPower,
       maxPower,
       avgCadence,
@@ -736,6 +798,8 @@ export default function App() {
         {activeTab === 'cockpit' && (
           <CockpitHUD
             heartRate={currentHr}
+            secondaryHeartRate={currentSecondaryHr}
+            secondaryHrName={secondaryHrDevice.name}
             trainer={currentTrainer}
             currentZone={currentZone}
             zones={zones}
@@ -785,10 +849,16 @@ export default function App() {
         {activeTab === 'devices' && (
           <DeviceManager
             hrDevice={hrDevice}
+            secondaryHrDevice={secondaryHrDevice}
             trainerDevice={trainerDevice}
+            primaryHrBpm={currentHr?.bpm ?? null}
+            secondaryHrBpm={currentSecondaryHr?.bpm ?? null}
             isSimulated={isSimulated}
             onConnectHr={handleConnectHr}
             onDisconnectHr={handleDisconnectHr}
+            onConnectSecondaryHr={handleConnectSecondaryHr}
+            onDisconnectSecondaryHr={handleDisconnectSecondaryHr}
+            onSwapHeartRateSensors={handleSwapHeartRateSensors}
             onConnectTrainer={handleConnectTrainer}
             onDisconnectTrainer={handleDisconnectTrainer}
             onConnectBoth={handleConnectBoth}

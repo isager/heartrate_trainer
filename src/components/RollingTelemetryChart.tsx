@@ -12,6 +12,7 @@ interface RollingTelemetryChartProps {
   zones: HeartRateZone[];
   windowSec?: number; // rolling window, default 240 seconds (4 min)
   showPower?: boolean;
+  secondaryHrLabel?: string;
 }
 
 export const RollingTelemetryChart: React.FC<RollingTelemetryChartProps> = ({
@@ -20,8 +21,10 @@ export const RollingTelemetryChart: React.FC<RollingTelemetryChartProps> = ({
   zones,
   windowSec = 240,
   showPower = true,
+  secondaryHrLabel = 'Compare HR',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasSecondaryHr = samples.some(s => typeof s.secondaryHr === 'number' && s.secondaryHr > 0);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -58,9 +61,12 @@ export const RollingTelemetryChart: React.FC<RollingTelemetryChartProps> = ({
     // Clear canvas
     ctx.clearRect(0, 0, width, height);
 
-    // HR Y-Scale bounds (min 80, max 200 or based on zones)
-    const minHr = Math.min(80, Math.min(...visibleSamples.map(s => s.hr), targetHr - 15));
-    const maxHr = Math.max(190, Math.max(...visibleSamples.map(s => s.hr), targetHr + 15));
+    // HR Y-Scale bounds (min 80, max 200 or based on zones + both HR streams)
+    const hrValues = visibleSamples.flatMap(s =>
+      typeof s.secondaryHr === 'number' && s.secondaryHr > 0 ? [s.hr, s.secondaryHr] : [s.hr]
+    );
+    const minHr = Math.min(80, Math.min(...hrValues, targetHr - 15));
+    const maxHr = Math.max(190, Math.max(...hrValues, targetHr + 15));
 
     const getYForHr = (hr: number) => {
       const norm = (hr - minHr) / (maxHr - minHr);
@@ -203,6 +209,31 @@ export const RollingTelemetryChart: React.FC<RollingTelemetryChartProps> = ({
     ctx.stroke();
     ctx.restore();
 
+    // 5b. Draw Optional Secondary Comparison HR Curve (Sky Blue line)
+    let latestSecondary: { x: number; y: number } | null = null;
+    ctx.save();
+    ctx.strokeStyle = '#38bdf8'; // sky-400
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    let inSegment = false;
+    visibleSamples.forEach(sample => {
+      if (typeof sample.secondaryHr === 'number' && sample.secondaryHr > 0) {
+        const x = getXForTime(sample.elapsedSec);
+        const y = getYForHr(sample.secondaryHr);
+        if (!inSegment) {
+          ctx.moveTo(x, y);
+          inSegment = true;
+        } else {
+          ctx.lineTo(x, y);
+        }
+        latestSecondary = { x, y };
+      } else {
+        inSegment = false;
+      }
+    });
+    ctx.stroke();
+    ctx.restore();
+
     // 6. Draw current pulse dot at the leading edge
     const latest = visibleSamples[visibleSamples.length - 1];
     const latestX = getXForTime(latest.elapsedSec);
@@ -215,6 +246,16 @@ export const RollingTelemetryChart: React.FC<RollingTelemetryChartProps> = ({
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 2;
     ctx.stroke();
+
+    if (latestSecondary) {
+      ctx.beginPath();
+      ctx.arc((latestSecondary as { x: number; y: number }).x, (latestSecondary as { x: number; y: number }).y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
 
     // Resistance leading dot
     const resY = getYForResistance(latest.resistancePercent);
@@ -237,6 +278,14 @@ export const RollingTelemetryChart: React.FC<RollingTelemetryChartProps> = ({
               <span className="hidden sm:inline">Heart Rate (BPM)</span>
             </span>
           </div>
+          {hasSecondaryHr && (
+            <div className="flex items-center gap-1 sm:gap-1.5">
+              <span className="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full bg-sky-400 shadow-sm shadow-sky-400/50" />
+              <span className="font-medium text-sky-300 truncate max-w-[120px] sm:max-w-[180px]">
+                {secondaryHrLabel}
+              </span>
+            </div>
+          )}
           <div className="flex items-center gap-1 sm:gap-1.5">
             <span className="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-sm bg-cyan-500 shadow-sm shadow-cyan-500/50" />
             <span className="font-medium text-slate-200">

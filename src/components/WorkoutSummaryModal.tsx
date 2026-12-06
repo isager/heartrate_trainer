@@ -41,6 +41,24 @@ export const WorkoutSummaryModal: React.FC<WorkoutSummaryModalProps> = ({
 
   // Calculate percentage of time spent in each zone
   const totalZoneSec = Object.values(session.timeInZonesSec).reduce((a, b) => a + b, 0) || session.durationSec || 1;
+  const pairedSecondarySamples = session.samples.filter(
+    s => typeof s.secondaryHr === 'number' && s.secondaryHr > 0 && s.hr > 0
+  );
+  const avgSecondaryHr =
+    pairedSecondarySamples.length > 0
+      ? Math.round(
+          pairedSecondarySamples.reduce((acc, s) => acc + (s.secondaryHr || 0), 0) /
+            pairedSecondarySamples.length
+        )
+      : null;
+  const avgSecondaryDiff =
+    pairedSecondarySamples.length > 0
+      ? Math.round(
+          (pairedSecondarySamples.reduce((acc, s) => acc + ((s.secondaryHr || 0) - s.hr), 0) /
+            pairedSecondarySamples.length) *
+            10
+        ) / 10
+      : null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm overflow-y-auto">
@@ -83,6 +101,11 @@ export const WorkoutSummaryModal: React.FC<WorkoutSummaryModalProps> = ({
             </div>
             <div className="text-[11px] text-slate-400 mt-1">
               Peak: <strong className="text-rose-400 font-mono">{session.maxHr} BPM</strong>
+              {avgSecondaryHr !== null && avgSecondaryDiff !== null && (
+                <div className="text-sky-300 font-mono mt-0.5">
+                  Alt: {avgSecondaryHr} ({avgSecondaryDiff > 0 ? `+${avgSecondaryDiff}` : avgSecondaryDiff})
+                </div>
+              )}
             </div>
           </div>
 
@@ -176,6 +199,7 @@ export const WorkoutSummaryModal: React.FC<WorkoutSummaryModalProps> = ({
               targetHr={session.avgHr}
               zones={zones}
               windowSec={session.durationSec}
+              secondaryHrLabel={session.secondaryHrName || 'Compare HR'}
             />
           </div>
         )}

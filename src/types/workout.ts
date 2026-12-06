@@ -109,6 +109,7 @@ export interface TelemetrySample {
   timestamp: number;
   elapsedSec: number;
   hr: number;
+  secondaryHr?: number;
   targetHr: number;
   resistancePercent: number;
   powerWatts: number;
@@ -125,6 +126,7 @@ export interface WorkoutSessionSummary {
   durationSec: number;
   avgHr: number;
   maxHr: number;
+  secondaryHrName?: string;
   avgPower: number;
   maxPower: number;
   avgCadence: number;

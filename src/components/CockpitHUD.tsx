@@ -36,6 +36,8 @@ import { resistancePercentToTargetWatts } from '../utils/powerMapping';
 
 interface CockpitHUDProps {
   heartRate: HeartRateData | null;
+  secondaryHeartRate?: HeartRateData | null;
+  secondaryHrName?: string | null;
   trainer: TrainerData | null;
   currentZone: HeartRateZone;
   zones: HeartRateZone[];
@@ -68,6 +70,8 @@ interface CockpitHUDProps {
 
 export const CockpitHUD: React.FC<CockpitHUDProps> = ({
   heartRate,
+  secondaryHeartRate,
+  secondaryHrName,
   trainer,
   currentZone,
   zones,
@@ -96,6 +100,9 @@ export const CockpitHUD: React.FC<CockpitHUDProps> = ({
   onChangeSimulatedCadence,
 }) => {
   const bpm = heartRate?.bpm || 0;
+  const secondaryBpm =
+    secondaryHeartRate && secondaryHeartRate.bpm > 0 ? secondaryHeartRate.bpm : null;
+  const secondaryDiff = secondaryBpm !== null && bpm > 0 ? secondaryBpm - bpm : null;
   const resistance = trainer?.resistancePercent ?? 20;
   const power = trainer?.powerWatts || 0;
   const cadence = trainer?.cadenceRpm || 0;
@@ -258,11 +265,24 @@ export const CockpitHUD: React.FC<CockpitHUDProps> = ({
             </span>
           </div>
 
-          <div className="my-2 sm:my-3 flex items-baseline gap-1.5 sm:gap-2">
+          <div className="my-2 sm:my-3 flex items-baseline gap-1.5 sm:gap-2 flex-wrap">
             <span className="text-4xl sm:text-6xl sm:text-7xl font-mono font-extrabold text-white tracking-tighter">
               {bpm > 0 ? bpm : '--'}
             </span>
             <span className="text-slate-400 font-mono text-xs sm:text-lg font-medium">BPM</span>
+            {secondaryBpm !== null && (
+              <span
+                className="ml-auto text-right font-mono text-[11px] sm:text-xs bg-sky-500/15 text-sky-300 border border-sky-500/30 rounded-lg px-2 py-0.5"
+                title={secondaryHrName || 'Comparison HR Sensor'}
+              >
+                Alt <strong>{secondaryBpm}</strong>
+                {secondaryDiff !== null && (
+                  <span className="text-slate-300 ml-1">
+                    ({secondaryDiff > 0 ? `+${secondaryDiff}` : secondaryDiff})
+                  </span>
+                )}
+              </span>
+            )}
           </div>
 
           {/* Target Delta and zone bar */}
@@ -492,6 +512,7 @@ export const CockpitHUD: React.FC<CockpitHUDProps> = ({
           targetHr={controllerSettings.targetHr}
           zones={zones}
           windowSec={300}
+          secondaryHrLabel={secondaryHrName || 'Compare HR'}
         />
       </div>
 

@@ -122,16 +122,36 @@ export function exportWorkoutToTcx(session: WorkoutSessionSummary): void {
  * Generate CSV file
  */
 export function exportWorkoutToCsv(session: WorkoutSessionSummary): void {
-  const headers = ['Elapsed_Sec', 'Heart_Rate_BPM', 'Target_HR_BPM', 'Resistance_Percent', 'Power_Watts', 'Cadence_RPM', 'Speed_KMH'];
-  const rows = session.samples.map(s => [
-    s.elapsedSec,
-    s.hr,
-    s.targetHr,
-    s.resistancePercent,
-    s.powerWatts,
-    s.cadenceRpm,
-    s.speedKmh.toFixed(1),
-  ].join(','));
+  const hasSecondaryHr = session.samples.some(
+    s => typeof s.secondaryHr === 'number' && s.secondaryHr > 0
+  );
+  const headers = hasSecondaryHr
+    ? ['Elapsed_Sec', 'Heart_Rate_BPM', 'Secondary_HR_BPM', 'Target_HR_BPM', 'Resistance_Percent', 'Power_Watts', 'Cadence_RPM', 'Speed_KMH']
+    : ['Elapsed_Sec', 'Heart_Rate_BPM', 'Target_HR_BPM', 'Resistance_Percent', 'Power_Watts', 'Cadence_RPM', 'Speed_KMH'];
+
+  const rows = session.samples.map(s =>
+    (hasSecondaryHr
+      ? [
+          s.elapsedSec,
+          s.hr,
+          s.secondaryHr && s.secondaryHr > 0 ? s.secondaryHr : '',
+          s.targetHr,
+          s.resistancePercent,
+          s.powerWatts,
+          s.cadenceRpm,
+          s.speedKmh.toFixed(1),
+        ]
+      : [
+          s.elapsedSec,
+          s.hr,
+          s.targetHr,
+          s.resistancePercent,
+          s.powerWatts,
+          s.cadenceRpm,
+          s.speedKmh.toFixed(1),
+        ]
+    ).join(',')
+  );
 
   const csvContent = [headers.join(','), ...rows].join('\n');
   downloadFile(csvContent, `hr-trainer-workout-${session.date}.csv`, 'text/csv');
